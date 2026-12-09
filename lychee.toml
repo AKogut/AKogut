@@ -1,0 +1,17 @@
+# Settings for the link check in .github/workflows/ci.yml.
+
+# Badge and image services can be slow: retry before calling a link dead.
+max_retries = 3
+retry_wait_time = 5
+timeout = 30
+
+# A 429 means the server is up and rate-limiting the runner, not that the link is dead.
+accept = ["200..=299", "429"]
+
+# An address is not probed: a mail server's answer proves nothing about the inbox.
+include_mail = false
+
+exclude = [
+  # LinkedIn answers every automated request with status 999.
+  '^https://www\.linkedin\.com/',
+]
