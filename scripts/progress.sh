@@ -7,8 +7,10 @@
 #   <!-- progress:OWNER/REPO skip=REGEX -->...<!-- /progress -->
 #
 # Progress is the share of closed issues across the repository's milestones,
-# open and closed. skip= leaves out milestones whose title matches REGEX
-# (a jq regex), such as a milestone that only collects unscheduled ideas.
+# open and closed. Pull requests are not counted: the REST milestone counters
+# include them, so the counts come from GraphQL. skip= leaves out milestones
+# whose title matches REGEX (a jq regex), such as a milestone that only
+# collects unscheduled ideas or work after a release.
 # The percentage is rounded to the nearest 5, and only a repository with
 # nothing open reads 100%.
 #
@@ -30,7 +32,7 @@ case "${1:-}" in
   "") ;;
   --check) check=true ;;
   -h | --help)
-    sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -72,10 +74,23 @@ while IFS= read -r marker; do
   skip=""
   [[ "$spec" == *" skip="* ]] && skip="${spec#* skip=}"
 
-  counts="$(gh api --paginate "repos/$repo/milestones?state=all&per_page=100" </dev/null |
-    jq -s -r --arg skip "$skip" '
-      [ .[][] | select($skip == "" or (.title | test($skip) | not)) ]
-      | "\(map(.closed_issues) | add // 0) \(map(.open_issues + .closed_issues) | add // 0)"')"
+  # shellcheck disable=SC2016 # $owner and $name are GraphQL variables
+  counts="$(gh api graphql -F owner="${repo%%/*}" -F name="${repo#*/}" -f query='
+      query($owner: String!, $name: String!) {
+        repository(owner: $owner, name: $name) {
+          milestones(first: 100) {
+            nodes {
+              title
+              closed: issues(states: CLOSED) { totalCount }
+              all: issues { totalCount }
+            }
+          }
+        }
+      }' </dev/null |
+    jq -r --arg skip "$skip" '
+      [ .data.repository.milestones.nodes[]
+        | select($skip == "" or (.title | test($skip) | not)) ]
+      | "\(map(.closed.totalCount) | add // 0) \(map(.all.totalCount) | add // 0)"')"
   closed="${counts% *}"
   total="${counts#* }"
 
