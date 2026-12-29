@@ -17,10 +17,13 @@
 # Usage:
 #   scripts/progress.sh           rewrite the bars in README.md
 #   scripts/progress.sh --check   print the diff and exit 1 if a bar is stale
+#   scripts/progress.sh --ci      rewrite the bars of the repositories the token
+#                                 can read, leave the others as they are, and
+#                                 keep issue counts out of the log
 #
-# Needs gh, signed in with read access to every repository named, and jq.
-# Private repositories are read with the signed-in account, so this runs
-# locally rather than in CI.
+# Needs gh, signed in with read access to every repository named, jq and perl.
+# .github/workflows/versions.yml runs it every day with --ci. Its own token
+# reads public repositories only; the secret PROGRESS_TOKEN adds private ones.
 
 set -euo pipefail
 
@@ -28,11 +31,13 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 readme="$root/README.md"
 
 check=false
+ci=false
 case "${1:-}" in
   "") ;;
   --check) check=true ;;
+  --ci) ci=true ;;
   -h | --help)
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'
     exit 0
     ;;
   *)
@@ -64,7 +69,8 @@ if [[ -z "$markers" ]]; then
 fi
 
 work="$(mktemp)"
-trap 'rm -f "$work"' EXIT
+errors="$(mktemp)"
+trap 'rm -f "$work" "$errors"' EXIT
 cp "$readme" "$work"
 
 while IFS= read -r marker; do
@@ -75,7 +81,7 @@ while IFS= read -r marker; do
   [[ "$spec" == *" skip="* ]] && skip="${spec#* skip=}"
 
   # shellcheck disable=SC2016 # $owner and $name are GraphQL variables
-  counts="$(gh api graphql -F owner="${repo%%/*}" -F name="${repo#*/}" -f query='
+  if ! answer="$(gh api graphql -F owner="${repo%%/*}" -F name="${repo#*/}" -f query='
       query($owner: String!, $name: String!) {
         repository(owner: $owner, name: $name) {
           milestones(first: 100) {
@@ -86,11 +92,19 @@ while IFS= read -r marker; do
             }
           }
         }
-      }' </dev/null |
-    jq -r --arg skip "$skip" '
+      }' </dev/null 2>"$errors")"; then
+    if $ci && grep -q 'Could not resolve to a Repository' "$errors"; then
+      printf '%-36s not readable, left as it is\n' "$repo"
+      continue
+    fi
+    cat "$errors" >&2
+    echo "progress.sh: the milestones of $repo cannot be read" >&2
+    exit 1
+  fi
+  counts="$(jq -r --arg skip "$skip" '
       [ .data.repository.milestones.nodes[]
         | select($skip == "" or (.title | test($skip) | not)) ]
-      | "\(map(.closed.totalCount) | add // 0) \(map(.all.totalCount) | add // 0)"')"
+      | "\(map(.closed.totalCount) | add // 0) \(map(.all.totalCount) | add // 0)"' <<<"$answer")"
   closed="${counts% *}"
   total="${counts#* }"
 
@@ -108,21 +122,28 @@ while IFS= read -r marker; do
   else
     cell="\`$(bar "$pct")\` ~${pct}%"
   fi
-  printf '%-36s %4s/%-4s %s\n' "$repo" "$closed" "$total" "$cell"
+  if $ci; then
+    printf '%-36s %s\n' "$repo" "$cell"
+  else
+    printf '%-36s %4s/%-4s %s\n' "$repo" "$closed" "$total" "$cell"
+  fi
 
   MARKER="$marker" CELL="$cell" perl -i -pe \
     's/(\Q$ENV{MARKER}\E).*?(<!-- \/progress -->)/$1$ENV{CELL}$2/g' "$work"
 done <<<"$markers"
 
+current="every bar is current"
+if $ci; then current="every bar that can be read is current"; fi
+
 if $check; then
   if diff -u "$readme" "$work"; then
-    echo "progress.sh: every bar is current"
+    echo "progress.sh: $current"
   else
     echo "progress.sh: README.md has stale bars; run scripts/progress.sh" >&2
     exit 1
   fi
 elif cmp -s "$readme" "$work"; then
-  echo "progress.sh: every bar is current"
+  echo "progress.sh: $current"
 else
   cp "$work" "$readme"
   echo "progress.sh: README.md updated"

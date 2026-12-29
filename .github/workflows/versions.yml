@@ -1,8 +1,9 @@
-name: Versions
+name: Versions and progress
 
-# The README names the latest release of some projects. This reads them every
-# day and commits the README when one has moved, so nobody has to remember it.
-# After a release, start it by hand to see the new version at once.
+# The README names the latest release of some projects and shows how much of
+# each one is done. This reads both every day and commits the README when
+# something has moved, so nobody has to remember it. Start it by hand to see a
+# new release at once.
 on:
   schedule:
     - cron: "37 5 * * *"
@@ -29,12 +30,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/versions.sh
-      - name: Commit the README if a version moved
+      # Runs even if a release could not be read, and what one step refreshed is
+      # committed even if the other failed: a script that fails changes nothing.
+      # PROGRESS_TOKEN is optional: a fine-grained token with read access to the
+      # issues of the private repositories. Without it their bars stay as they are.
+      - name: Count the closed issues
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.PROGRESS_TOKEN || github.token }}
+        run: scripts/progress.sh --ci
+      - name: Commit the README if something moved
+        if: ${{ !cancelled() }}
         run: |
           if git diff --quiet -- README.md; then
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "docs: refresh release versions" -- README.md
+          git commit -m "docs: refresh versions and progress" -- README.md
           git push origin HEAD:main
